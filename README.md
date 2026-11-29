@@ -2,7 +2,7 @@
 
 Enemy nameplates show the damage still coming from you and how many hits the mob still takes.
 
-For WoW Forever.
+For WoW Forever. Does one job: hits to kill on enemy nameplates.
 
 ![Two enemy nameplates, the mouse on one with Shift held: before, plain health bars and
 tooltip; with Meio Nameplates, a band per DoT and the Shadow Bolt being cast, "x11" wand shots
@@ -31,7 +31,7 @@ mob's tooltip with Shift held](docs/hunter.png)
 WoW Forever hides the combat log from addons, so DoTs are estimated from your casts and
 spell tooltips.
 
-Settings: Esc > Options > AddOns > MeioNameplates, or `/meioplates`.
+Settings: Esc > Options > AddOns > MeioNameplates, or `/meioplates`. New extras start off.
 
 ## Off by default, try them in Settings
 
