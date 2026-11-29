@@ -124,3 +124,13 @@ ns.CC_CLASSES = { WARLOCK = true, MAGE = true }
 
 -- Forever's Enslave Demon: the demon becomes your pet for up to 5 min and may break early
 ns.SUBJUGATE = { name = "Subjugate Demon", duration = 300, warnAt = 5 }
+
+-- Finishing spells for the skull: one of them is enough to kill when the mob has no more
+-- health left than its hit. below: only usable at or under this share of max health.
+-- Execute's tooltip base is used without the extra rage, so the skull comes a little late.
+ns.EXECUTES = {
+    WARLOCK = { { name = "Shadowburn" } },
+    WARRIOR = { { name = "Execute", below = 0.2 } },
+    PALADIN = { { name = "Hammer of Wrath", below = 0.2 } },
+    HUNTER = { { name = "Kill Shot", below = 0.2 } },
+}

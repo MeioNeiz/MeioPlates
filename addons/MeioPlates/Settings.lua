@@ -22,22 +22,37 @@ local function Checkbox(category, key, label, default, tip)
     end
 end
 
+local function Dropdown(category, key, label, default, choices, tip)
+    if not (Settings.CreateDropdown and Settings.CreateControlTextContainer) then return end
+    local variable = "MEIOPLATES_" .. key:upper()
+    local setting = Settings.RegisterAddOnSetting(category, variable, key, ns.db,
+        Settings.VarType.String, label, default)
+    Settings.CreateDropdown(category, setting, function()
+        local c = Settings.CreateControlTextContainer()
+        for _, choice in ipairs(choices) do c:Add(choice[1], choice[2]) end
+        return c:GetData()
+    end, tip)
+    if Settings.SetOnValueChangedCallback then
+        Settings.SetOnValueChangedCallback(variable, function() ns.Refresh() end)
+    end
+end
+
 local function Register()
     if category or not (Settings and Settings.RegisterVerticalLayoutCategory) then
         return
     end
     local layout
-    category, layout = Settings.RegisterVerticalLayoutCategory("MeioPlates")
+    category, layout = Settings.RegisterVerticalLayoutCategory("MeioNameplates")
 
-    Checkbox(category, "enabled", "MeioPlates on", true, "Bands on enemy nameplates showing "
+    Checkbox(category, "enabled", "Show bands", true, "Bands on enemy nameplates showing "
         .. "the damage still coming from you. Off: plates are left alone. /meioplates on||off")
 
     local toggles = {}
     for _, t in ipairs(ns.TOGGLES) do toggles[t.key] = t end
-    local function Toggle(key)
+    local function Toggle(key, default)
         local t = toggles[key]
-        Checkbox(category, key, t.label, true, t.tip .. " /meioplates " .. (t.cmd or t.key)
-            .. " on||off")
+        Checkbox(category, key, t.label, default ~= false, t.tip .. " /meioplates "
+            .. (t.cmd or t.key) .. " on||off")
     end
 
     Header(layout, "Bands", "What eats back from the health fill's edge. "
@@ -61,18 +76,21 @@ local function Register()
     Toggle("pet")
     Toggle("dots")
     Toggle("cast")
+    Toggle("party", false)
     -- the legend: your class's DoT colours, three to a row (a header line is not wrapped)
     local names = ns.ColouredDots()
     for i = 1, #names, 3 do
         Header(layout, table.concat(names, "   ", i, math.min(i + 2, #names)), "Your class's "
-            .. "DoT colours on the plate. Grey: a DoT DoesItDie tracks that MeioPlates doesn't "
+            .. "DoT colours on the plate. Grey: a DoT DoesItDie tracks that MeioNameplates doesn't "
             .. "know. Yellow: your cast.")
     end
 
-    Header(layout, "Text", "Beside the plate and on the mob's tooltip. "
-        .. "/meioplates text||tooltip on||off")
+    Header(layout, "Text and target frame", "Beside the plate, on the mob's tooltip and "
+        .. "on the target frame. /meioplates text||execute||tooltip||target on||off")
     Toggle("text")
+    Toggle("execute", false)
     Toggle("tooltip")
+    Toggle("target", false)
 
     if ns.ToggleShown(toggles.cc) then
         Header(layout, "Crowd control", "Your Fear, Banish, Polymorph and so on, timed "
@@ -108,6 +126,20 @@ local function Register()
             end
         end
     end
+
+    Header(layout, "Plates", "Enemy plates drawn by MeioNameplates in place of Blizzard's. "
+        .. "/meioplates own on||off")
+    Toggle("own", false)
+    Dropdown(category, "ownThreat", "Threat colours", "instance", ns.THREATS, "Own plates: "
+        .. "colour by your threat on each mob (red: it attacks you; tanks: blue while "
+        .. "secure). Solo every mob that fights you attacks you, so dungeons only is the "
+        .. "default. /meioplates threat instance||always||off")
+    Dropdown(category, "ownRole", "Threat colours for", "auto", ns.ROLES, "Own plates: "
+        .. "the tank set shows who you are losing; the damage set who is coming for you. "
+        .. "Auto: tank in Defensive Stance, Bear Form, with Righteous Fury or the tank "
+        .. "role. /meioplates role auto||tank||damage")
+    Toggle("ownScale")
+    Toggle("plater", false)
     Settings.RegisterAddOnCategory(category)
 end
 

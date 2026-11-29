@@ -1,10 +1,10 @@
 ## Interface: 16001
-## Title: MeioPlates
+## Title: MeioNameplates
 ## Notes: Enemy nameplates show the damage still coming (your cast, each DoT tick by tick) and how many wand shots, Auto Shots, swings or casts are left. /meioplates
 ## Category: Meio
 ## IconTexture: Interface\Icons\Ability_DualWield
 ## AddonCompartmentFunc: MeioPlates_OnAddonCompartmentClick
-## Version: 1.0.1
+## Version: 1.1.0
 ## Author: MeioNeiz
 ## X-Website: https://github.com/MeioNeiz/MeioPlates
 ## X-License: MIT
@@ -12,8 +12,12 @@
 ## X-Wago-ID: O67b0YN3
 ## SavedVariables: MeioPlatesDB
 ## SavedVariablesPerCharacter: MeioPlatesCharDB
-## OptionalDeps: TidyPlates_ThreatPlates, DoesItDie, MeioShards, MeioDPS
+## OptionalDeps: TidyPlates_ThreatPlates, Plater, Platynator, DoesItDie, MeioShards, MeioDPS
 
 Spells.lua
 MeioPlates.lua
+OwnParts.lua
+Own.lua
+Target.lua
 Settings.lua
+Probe.lua

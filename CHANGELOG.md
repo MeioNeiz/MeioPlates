@@ -1,4 +1,22 @@
-# Meio Plates
+# Meio Nameplates
+
+## 1.1.0
+
+- Now called Meio Nameplates: the AddOns list, Settings and chat say MeioNameplates.
+  `/meioplates` and your settings stay as they were
+- Fixed: Lua errors when enemy health is hidden in combat
+- New, all off by default (Settings, or `/meioplates <name> on`):
+  - Finish-it skull (`execute`): a skull in place of "x1" when one more hit kills the mob,
+    counting finishing spells like Shadowburn, Execute and Hammer of Wrath when you can use
+    them now
+  - Target marker (`target`): the damage still coming from you on the target frame's health
+    bar, and a red X on the portrait when it kills
+  - Party DoTs (`party`): shares your DoTs with party members who run Meio Nameplates and
+    shows theirs as one more band
+  - Plater and Platynator (`plater`, beta): the bands drawn on their health bars
+  - Own plates (`own`, beta): enemy plates drawn by Meio Nameplates, with health in class,
+    reaction or threat colours, bigger target, elite and threat plates, a cast bar, raid
+    mark, your debuffs and crowd control
 
 ## 1.0.1
 

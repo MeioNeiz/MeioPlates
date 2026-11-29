@@ -33,16 +33,23 @@ spell tooltips.
 
 Settings: Esc > Options > AddOns > MeioNameplates, or `/meioplates`.
 
-## Coming soon
+## Off by default, try them in Settings
 
-- Works on Plater and Platynator nameplates
-- A skull on the plate when one more hit kills
+- Finish-it skull: a skull in place of `x1` when one more hit kills, counting Shadowburn,
+  Execute and Hammer of Wrath when you can use them now
+- Target marker: the damage coming on the target frame too, and a red X when it kills
+- Party DoTs: party members who run Meio Nameplates see each other's DoTs as one more band
+- Plater and Platynator (beta): the bands on their health bars
+- Own plates (beta): enemy plates drawn by Meio Nameplates, with threat colours, sizes by
+  threat, a cast bar, raid mark, your debuffs and crowd control
 
 ## Commands
 
 - `/meioplates help`: the commands; `/meioplates status`: your attacks and DoT colours
 - `/meioplates on|off`: everything
 - `/meioplates attack|pet|dots|cast|text|tooltip|cc|drainsoul on|off`: one part
+- `/meioplates execute|target|party|plater|own on|off`: the parts that start off
+- `/meioplates threat instance|always|off`, `role auto|tank|damage`, `sizes on|off`: own plates
 - `/meioplates count auto|wand|shot|melee|spell`: what `xN` counts in
 - `/meioplates shards N`: Drain Soul cue only below N shards
 - `/meioplates clear`: forget the DoTs and timers; `/meioplates reset`: default settings

@@ -8,6 +8,9 @@
 --   pale band: one of your main attacks after all that (wand shot, Auto Shot, melee swing
 --     or main spell, plus your pet's damage meanwhile), with a white line at its end
 --   text: "kill" when the DoTs finish the mob, else "xN" main attacks still needed
+--   skull instead of "x1": one more hit finishes it (main attack, another of your
+--     attacks, or an execute like Shadowburn or Execute where usable), and that hit is
+--     off cooldown or will be within a global cooldown
 --   soul shard icon (warlocks): what the DoTs leave is within one Drain Soul channel
 --   crowd control icon left of the bar with the seconds left of your Fear, Banish etc.
 -- The mob's tooltip lists every attack's count; Shift adds each DoT.
@@ -24,9 +27,12 @@
 -- secret.
 
 local ADDON, ns = ...
-local canaccess = canaccessvalue or function() return true end
+-- before any truthy test or compare: on a secret those throw once our code is tainted.
+-- The API marks its argument non-nilable; type() is safe on a secret.
+local canaccessRaw = canaccessvalue or function() return true end
+local function canaccess(v) return type(v) == "nil" or canaccessRaw(v) end
 
-local function Say(msg) print("|cffb090ff" .. ADDON .. ":|r " .. msg) end
+local function Say(msg) print("|cffb090ffMeioNameplates:|r " .. msg) end
 
 local ATTACK_COLOR = { 1, 1, 1, 0.45 }
 local EDGE_COLOR = { 1, 1, 1, 0.95 }
@@ -34,6 +40,7 @@ local TEXT_COLOR = { 1, 1, 1 }
 local KILL_COLOR = { 0.4, 1, 0.4 }
 local CAST_COLOR = { 1.00, 0.90, 0.15, 0.95 }
 local OTHER_COLOR = { 0.75, 0.75, 0.75, 0.95 }
+local PARTY_COLOR = { 0.85, 0.50, 0.62, 0.85 }
 local CAST_FLIGHT = 1.0 -- seconds a cast's band stays after it leaves your hands
 -- a projectile DoT's first tick came 3.6 to 3.9 s after the cast instead of 3 s
 local DOT_TRAVEL = 0.75
@@ -41,10 +48,13 @@ local SCHOOLS = {
     holy = 2, fire = 3, nature = 4, frost = 5, shadow = 6, arcane = 7, frostfire = 8,
 }
 local SHARD_ICON = "Interface\\Icons\\INV_Misc_Gem_Amethyst_02"
+local SKULL_ICON = "Interface\\TargetingFrame\\UI-RaidTargetingIcon_8"
 
 local DEFAULTS = {
     enabled = true, attack = true, count = "auto", pet = true, dots = true, cast = true,
-    text = true, tooltip = true, drainSoul = true, shardCap = 20, cc = true,
+    text = true, tooltip = true, drainSoul = true, shardCap = 20, cc = true, execute = false,
+    own = false, target = false, party = false, plater = false, ownThreat = "instance",
+    ownRole = "auto", ownScale = true,
 }
 local db, charDB
 
@@ -56,10 +66,13 @@ local classDots = {} -- the player's class's DoTs
 local overlays = {} -- healthbar -> overlay
 local byUnit = {} -- nameplate unit -> overlay
 local dots = {} -- mob GUID -> { [dot name] = { start, interval, ticks, perTick, ... } }
+local partyDots = {} -- mob GUID -> { [sender \t dot name] = as dots, plus sender }
 local sentTarget = {} -- castGUID -> target GUID when the cast was sent
 local pending = {} -- mob GUID -> { amount, castGUID, expires } for a direct hit on its way
 local attacks = {} -- kind -> attack (see ReadAttacks), what you have now
 local mainAttack -- the attack the pale band and "xN" count in, or nil
+local executes = {} -- your finishing spells (Spells.lua EXECUTES): { name, hit, below, spellID }
+local cooldownWake -- when a finisher held back by its cooldown is ready: look again then
 local petDPS -- your pet's damage per second, nil without a pet that melees
 local activeChannel -- { guid, name, time, speeds, rate } of the DoT you are channelling
 local lastCast -- { spellID, guid, time, def }: one cast reports SUCCEEDED and CHANNEL_START
@@ -97,20 +110,21 @@ local function BuildSpellTables()
 end
 
 local function Number(v)
-    if v ~= nil and canaccess(v) and type(v) == "number" then return v end
+    if canaccess(v) and type(v) == "number" then return v end
 end
 
 ---------------------------------------------------------------------------
 -- Damage from tooltips
 ---------------------------------------------------------------------------
+---@return string?
 local function ReadableGUID(unit)
     local guid = UnitGUID(unit)
-    if guid and canaccess(guid) then return guid end
+    if canaccess(guid) and guid then return guid end
 end
 
 local function Description(spellID)
     local text = C_Spell.GetSpellDescription and C_Spell.GetSpellDescription(spellID)
-    if not text or not canaccess(text) or text == "" then return nil end
+    if not canaccess(text) or not text or text == "" then return nil end
     -- "1,250", "128.1 to 139.9  frost damage": whole numbers, single spaces
     text = text:lower():gsub("(%d),(%d)", "%1%2"):gsub("  +", " ")
     return (text:gsub("%d+%.%d+", function(n) return tostring(math.floor(n + 0.5)) end))
@@ -248,6 +262,12 @@ local function MeleeHit(unit)
     return hit, speed
 end
 
+local function KnownSpellID(name)
+    local info = name and C_Spell.GetSpellInfo(name)
+    local id = info and info.spellID
+    if canaccess(id) and id and C_SpellBook.IsSpellKnown(id) then return id end
+end
+
 -- Your main spell: the direct damage spell you cast most on this character, else your
 -- class's usual one (Spells.lua) once you know it
 local function MainSpell()
@@ -256,10 +276,15 @@ local function MainSpell()
         if not best or c.n > best.n then best = c end
     end
     if best then return best.id end
-    local name = ns.MAIN_SPELL[playerClass]
-    local info = name and C_Spell.GetSpellInfo(name)
-    local id = info and info.spellID
-    if id and canaccess(id) and C_SpellBook.IsSpellKnown(id) then return id end
+    return KnownSpellID(ns.MAIN_SPELL[playerClass])
+end
+
+-- Execute's tooltip names no school ("causing 125 damage and converting ...")
+local function FinisherDamage(spellID, name)
+    local hit = DirectDamage(spellID, name)
+    if hit then return hit end
+    local text = Description(spellID)
+    return text and tonumber(text:match("causing (%d+) damage"))
 end
 
 local function CountSpellCast(spellID, name)
@@ -313,7 +338,7 @@ end
 local function ReadPetDPS()
     if not UnitExists("pet") then return nil end
     local family = UnitCreatureFamily and UnitCreatureFamily("pet")
-    if family and canaccess(family) and family == "Imp" then return nil end
+    if canaccess(family) and family == "Imp" then return nil end
     local hit, speed = MeleeHit("pet")
     return hit and hit / speed
 end
@@ -348,6 +373,15 @@ local function ReadAttacks()
             if hit then a.hit, a.seconds = hit, speed end
         end
     end
+    wipe(executes)
+    for _, def in ipairs(ns.EXECUTES[playerClass] or {}) do
+        local id = KnownSpellID(def.name)
+        local hit = id and (MeioDPSSpell(id) or FinisherDamage(id, def.name))
+        if hit then
+            executes[#executes + 1] = { name = def.name, hit = hit, below = def.below,
+                spellID = id }
+        end
+    end
     petDPS = db.pet and ReadPetDPS() or nil
     mainAttack = attacks[db.count]
     if not mainAttack then
@@ -368,6 +402,59 @@ local function PerAttack(a, guid)
     return a.hit
 end
 
+local function WakeAt(t)
+    if not cooldownWake or t < cooldownWake then cooldownWake = t end
+end
+
+-- Whether the attack can be used now or within a global cooldown (so the GCD itself never
+-- holds it back). Weapon attacks have no spell and are always ready. Usability is skipped
+-- for finishers limited to low health: the client judges that on your target, not on this
+-- mob. In combat the cooldown's times are secret, but isActive and isOnGCD never are; when
+-- even those are missing it counts as ready.
+local function Ready(a)
+    local id = a.spellID
+    if not id then return true end
+    if not a.below and C_Spell.IsSpellUsable then
+        local ok, usable = pcall(C_Spell.IsSpellUsable, id)
+        if ok and canaccess(usable) and usable == false then return false end
+    end
+    local ok, cd = pcall(C_Spell.GetSpellCooldown, id)
+    if not ok or type(cd) ~= "table" then return true end
+    local start, duration = Number(cd.startTime), Number(cd.duration)
+    if start and duration then
+        if duration <= 0 then return true end
+        local readyAt = start + duration - GCD
+        if readyAt <= GetTime() then return true end
+        WakeAt(readyAt)
+        return false
+    end
+    local active, onGCD = cd.isActive, cd.isOnGCD
+    if not (canaccess(active) and canaccess(onGCD)) then return true end
+    if active ~= true or onGCD ~= false then return true end
+    -- no end time to wait for: look again shortly
+    WakeAt(GetTime() + 1)
+    return false
+end
+
+-- The attack or finishing spell whose one hit kills what the mob has left (hp - coming,
+-- above 0) and that you can use now, main attack first; nil when none does. hp is
+-- readable; max health may not be, and then the finishers limited to low health are left
+-- out.
+local function Finisher(unit, guid, hp, left)
+    if mainAttack and PerAttack(mainAttack, guid) >= left and Ready(mainAttack) then
+        return mainAttack
+    end
+    for _, kind in ipairs(ClassAttacks()) do
+        local a = attacks[kind]
+        if a and PerAttack(a, guid) >= left and Ready(a) then return a end
+    end
+    local max = Number(UnitHealthMax(unit))
+    for _, e in ipairs(executes) do
+        local usable = not e.below or (max and max > 0 and hp <= max * e.below)
+        if usable and e.hit >= left and Ready(e) then return e end
+    end
+end
+
 ---------------------------------------------------------------------------
 -- DoT tracking
 ---------------------------------------------------------------------------
@@ -379,6 +466,46 @@ local function RampWeights(ticks)
     end
     return w
 end
+
+---------------------------------------------------------------------------
+-- Party DoTs: nobody can read a party member's DoTs on a mob in combat, but each copy knows
+-- its own exactly, so it sends them and the others count them down on their own clock.
+-- Only party members running MeioNameplates count. Message, tab separated:
+--   1 D guid name perTick interval ticks weights|- age   (age: seconds since its start)
+--   1 X guid name                                        (ended early)
+---------------------------------------------------------------------------
+local PARTY_PREFIX = "MeioPlates"
+local PARTY_CAP = 8 -- DoTs per mob from others, against a flood
+
+local function PartyChannel()
+    if IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then return "INSTANCE_CHAT" end
+    if IsInRaid() then return "RAID" end
+    if IsInGroup() then return "PARTY" end
+end
+
+local function PartySend(...)
+    if not (db.party and C_ChatInfo and C_ChatInfo.SendAddonMessage) then return end
+    local channel = PartyChannel()
+    if not channel then return end
+    if C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
+        return
+    end
+    pcall(C_ChatInfo.SendAddonMessage, PARTY_PREFIX, table.concat({ "1", ... }, "\t"),
+        channel)
+end
+
+local function SendDot(d)
+    local weights = "-"
+    if d.weights then
+        local w = {}
+        for k, v in ipairs(d.weights) do w[k] = ("%g"):format(v) end
+        weights = table.concat(w, ",")
+    end
+    PartySend("D", d.guid, d.name, ("%.1f"):format(d.perTick), ("%g"):format(d.interval),
+        tostring(d.ticks), weights, ("%.2f"):format(GetTime() - d.start + d.boost))
+end
+
+local function SendDotEnded(guid, name) PartySend("X", guid, name) end
 
 local function AddDot(guid, spellID, def, castName)
     local total, duration = PeriodicDamage(spellID)
@@ -399,12 +526,15 @@ local function AddDot(guid, spellID, def, castName)
         ticks = ticks, perTick = perTick, weights = weights, aura = castName or def.name,
         guid = guid, name = def.name, boost = 0,
     }
+    SendDot(dots[guid][def.name])
 end
 
 -- Seconds the channel has sped this DoT up by (Wrack), up to now
 local function LiveBoost(d, now)
     local c = activeChannel
-    if not (c and c.rate and c.guid == d.guid and c.speeds[d.name]) then return 0 end
+    if d.sender or not (c and c.rate and c.guid == d.guid and c.speeds[d.name]) then
+        return 0
+    end
     return math.max(0, now - math.max(c.time, d.start)) * c.rate
 end
 
@@ -430,10 +560,10 @@ local function PlayerDebuffs(unit)
     local any = false
     for i = 1, 40 do
         local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, "HARMFUL|PLAYER")
-        if not ok then return nil end
+        if not (ok and canaccess(aura)) then return nil end
         if not aura then break end
         local name = aura.name
-        if not canaccess(name) then return nil end
+        if type(name) ~= "string" or not canaccessRaw(name) then return nil end
         scratch[name] = true
         any = true
     end
@@ -451,6 +581,7 @@ local function MobDots(unit, guid, now, verify)
         local left = DotRemaining(d, now)
         -- give a fresh cast a moment to show up as a debuff
         if left <= 0 or (seen and not seen[d.aura] and now - d.start > 0.5) then
+            if left > 0 then SendDotEnded(guid, name) end
             list[name] = nil
         else
             d.left = left
@@ -458,6 +589,90 @@ local function MobDots(unit, guid, now, verify)
     end
     if not next(list) then dots[guid] = nil; return nil end
     return list
+end
+
+local function Short(name) return Ambiguate(name, "none") end
+
+local function InGroup(name)
+    return UnitInParty(name) or UnitInRaid(name) ~= nil
+end
+
+local ShowPartyDots
+
+local function OnPartyMessage(text, sender)
+    if not (ShowPartyDots() and canaccess(text) and canaccess(sender) and text and sender) then
+        return
+    end
+    local who = Short(sender)
+    if who == UnitName("player") or not InGroup(who) then return end
+    local f = { strsplit("\t", text) }
+    if f[1] ~= "1" then return end
+    local kind, guid, name = f[2], f[3], f[4]
+    if not (guid and name and DOTS[name]) then return end
+    local key = who .. "\t" .. name
+    if kind == "X" then
+        if partyDots[guid] then partyDots[guid][key] = nil end
+        return true, guid
+    elseif kind ~= "D" then
+        return
+    end
+    local perTick, interval, ticks = tonumber(f[5]), tonumber(f[6]), tonumber(f[7])
+    local age = tonumber(f[9])
+    if not (perTick and interval and ticks and age and interval > 0 and ticks >= 1
+        and ticks <= 60 and perTick >= 0) then
+        return
+    end
+    local weights
+    if f[8] and f[8] ~= "-" then
+        weights = {}
+        for w in f[8]:gmatch("[^,]+") do weights[#weights + 1] = tonumber(w) or 1 end
+        if #weights ~= ticks then return end
+    end
+    local list = partyDots[guid] or {}
+    if not list[key] then
+        local n = 0
+        for _ in pairs(list) do n = n + 1 end
+        if n >= PARTY_CAP then return end
+    end
+    partyDots[guid] = list
+    list[key] = { start = GetTime() - age, interval = interval, ticks = ticks,
+        perTick = perTick, weights = weights, guid = guid, name = name, boost = 0,
+        sender = who }
+    return true, guid
+end
+
+-- party members who left take their DoTs with them
+local function DropLeavers()
+    for guid, list in pairs(partyDots) do
+        for key, d in pairs(list) do
+            if not InGroup(d.sender) then list[key] = nil end
+        end
+        if not next(list) then partyDots[guid] = nil end
+    end
+end
+
+-- Remaining damage of others' DoTs on this mob, dropping finished ones; nil when none
+local function PartyDots(guid, now)
+    local list = partyDots[guid]
+    if not list then return nil end
+    local total = 0
+    for key, d in pairs(list) do
+        local left = DotRemaining(d, now)
+        if left <= 0 then
+            list[key] = nil
+        else
+            d.left = left
+            total = total + left
+        end
+    end
+    if not next(list) then partyDots[guid] = nil; return nil end
+    return total, list
+end
+
+-- DoesItDie shares DoTs between its own copies in a group; with both, a member running both
+-- would count twice, so while it is loaded ours are sent but not drawn
+function ShowPartyDots()
+    return db.party and not (type(DoesItDie) == "table" and DoesItDie.GetDoTs)
 end
 
 -- DoesItDie's per-DoT numbers on this unit by DoT name, plus the total of the DoTs MeioPlates
@@ -502,6 +717,8 @@ local function Segments(unit, guid, now, verify, all)
         end
         if amount and amount > 0 then segs[#segs + 1] = { def.name, amount } end
     end
+    local party = guid and ShowPartyDots() and PartyDots(guid, now)
+    if party and party > 0 then segs[#segs + 1] = { "party", party } end
     if otherDID and otherDID > 0 then segs[#segs + 1] = { "other", otherDID } end
     return segs
 end
@@ -509,15 +726,92 @@ end
 ---------------------------------------------------------------------------
 -- Overlay on one health bar
 ---------------------------------------------------------------------------
+-- Plater and Platynator hide Blizzard's plate frame (UnitFrame) and draw their own on the
+-- nameplate; set on PLAYER_ENTERING_WORLD and when the plater toggle changes
+local replacement = {}
+
+local function Loaded(name)
+    local ok, loaded = pcall(C_AddOns.IsAddOnLoaded, name)
+    return ok and loaded or nil
+end
+
+local function DetectReplacements()
+    for _, name in ipairs({ "Plater", "Platynator" }) do
+        replacement[name] = db.plater and Loaded(name) or nil
+    end
+end
+
+-- Plater: plate.unitFrame (a copy kept in plate.unitFramePlater), a DetailsFramework unit
+-- frame whose healthBar is a StatusBar
+local function PlaterBar(plate)
+    if not replacement.Plater then return nil end
+    local uf = rawget(plate, "unitFramePlater")
+        or (replacement.Plater and rawget(plate, "unitFrame"))
+    return type(uf) == "table" and uf.healthBar or nil
+end
+
+-- Platynator: an unnamed child frame of the nameplate with a `widgets` list; the health
+-- widget has details.kind "health" and a StatusBar in .statusBar. Widgets are re-made when
+-- the style changes, so only the child frame is cached.
+local platynatorDisplay = setmetatable({}, { __mode = "k" })
+
+local function PlatynatorHealth(display)
+    local widgets = rawget(display, "widgets")
+    if type(widgets) ~= "table" then return nil end
+    for _, w in ipairs(widgets) do
+        local details = type(w) == "table" and rawget(w, "details")
+        if type(details) == "table" and details.kind == "health" then
+            return rawget(w, "statusBar")
+        end
+    end
+end
+
+local function PlatynatorBar(plate)
+    if not replacement.Platynator then return nil end
+    local display = platynatorDisplay[plate]
+    if display then return PlatynatorHealth(display) end
+    local ok, children = pcall(function() return { plate:GetChildren() } end)
+    if not ok then return nil end
+    for _, child in ipairs(children) do
+        local bar = PlatynatorHealth(child)
+        if bar then
+            platynatorDisplay[plate] = child
+            return bar
+        end
+    end
+end
+
+local function BlizzardBar(plate)
+    local uf = plate.UnitFrame
+    local bar = uf and (uf.HealthBarsContainer and uf.HealthBarsContainer.healthBar
+        or uf.healthBar)
+    if bar and not bar:IsForbidden() then return bar end
+end
+
+local function Visible(frame)
+    local ok, shown = pcall(frame.IsVisible, frame)
+    return ok and shown == true
+end
+
+-- The health bar the player sees on this unit's plate: our own plate's (Own.lua) while it is
+-- up, else the first visible of Threat Plates', Plater's, Platynator's and Blizzard's, else the
+-- first that exists
 local function HealthBarFor(unit)
     local plate = C_NamePlate.GetNamePlateForUnit(unit)
     if not plate then return nil end
+    local own = ns.OwnBar and ns.OwnBar(plate)
+    if own then return own end
     local tp = rawget(plate, "TPFrame")
-    local bar = tp and tp.visual and tp.visual.Healthbar
-    if bar then return bar end
-    local uf = plate.UnitFrame
-    bar = uf and (uf.HealthBarsContainer and uf.HealthBarsContainer.healthBar or uf.healthBar)
-    if bar and not bar:IsForbidden() then return bar end
+    local first
+    for _, bar in ipairs({ tp and tp.visual and tp.visual.Healthbar or false,
+        PlaterBar(plate) or false, PlatynatorBar(plate) or false,
+        BlizzardBar(plate) or false }) do
+        if bar and type(bar.GetStatusBarTexture) == "function" then
+            if Visible(bar) then return bar end
+            first = first or bar
+        end
+    end
+    return first
 end
 
 -- Threat Plates' text layer on this unit's plate (health text, name), or nil on other plates
@@ -581,7 +875,8 @@ local function Band(o, key)
     local band = o.bands[key]
     if band then return band end
     local def = DOTS[key]
-    local color = key == "cast" and CAST_COLOR or def and def.color or OTHER_COLOR
+    local color = key == "cast" and CAST_COLOR or key == "party" and PARTY_COLOR
+        or def and def.color or OTHER_COLOR
     band = NewBand(o.clip, color)
     o.bands[key] = band
     if o.fill then AnchorBand(o, band) end
@@ -620,6 +915,13 @@ local function GetOverlay(hb)
     shard:Hide()
     o.shard = shard
 
+    local skull = hb:CreateTexture(nil, "OVERLAY")
+    skull:SetSize(14, 14)
+    skull:SetPoint("LEFT", hb, "RIGHT", 3, 0)
+    skull:SetTexture(SKULL_ICON)
+    skull:Hide()
+    o.skull = skull
+
     local ccIcon = hb:CreateTexture(nil, "OVERLAY")
     ccIcon:SetSize(16, 16)
     ccIcon:SetPoint("RIGHT", hb, "LEFT", -3, 0)
@@ -647,6 +949,7 @@ local function HideOverlay(o)
     o.clip:Hide()
     o.text:Hide()
     o.shard:Hide()
+    o.skull:Hide()
     o.ccIcon:Hide()
     o.ccTextFrame:Hide()
     if o.unit and byUnit[o.unit] == o then byUnit[o.unit] = nil end
@@ -707,7 +1010,7 @@ local function DrainSoulCue(unit, guid, hp, coming)
     if not CueWanted() then return false end
     if guid and dots[guid] and dots[guid]["Drain Soul"] then return false end
     local trivial = UnitIsTrivial and UnitIsTrivial(unit)
-    if trivial ~= nil and (not canaccess(trivial) or trivial) then return false end
+    if not canaccess(trivial) or trivial then return false end
     local ds = DrainSoulDamage()
     return ds ~= nil and hp - coming <= ds
 end
@@ -715,11 +1018,14 @@ end
 local function UpdateText(o)
     o.text:Hide()
     o.shard:Hide()
+    o.skull:Hide()
     if not o.unit then return end
     local hp = Number(UnitHealth(o.unit))
     if not hp or hp <= 0 then return end
     local left = hp - o.dotTotal
-    if not db.text then
+    if left > 0 and db.execute and Finisher(o.unit, o.guid, hp, left) then
+        o.skull:Show()
+    elseif not db.text then
         -- no text
     elseif o.dotTotal > 0 and left <= 0 then
         o.text:SetText("kill")
@@ -732,7 +1038,9 @@ local function UpdateText(o)
     end
     if DrainSoulCue(o.unit, o.guid, hp, o.dotTotal) then
         o.shard:ClearAllPoints()
-        if o.text:IsShown() then
+        if o.skull:IsShown() then
+            o.shard:SetPoint("LEFT", o.skull, "RIGHT", 2, 0)
+        elseif o.text:IsShown() then
             o.shard:SetPoint("LEFT", o.text, "RIGHT", 2, 0)
         else
             o.shard:SetPoint("LEFT", o.healthbar, "RIGHT", 3, 0)
@@ -794,6 +1102,7 @@ local function UpdateUnit(unit, verify)
     for _, s in ipairs(segs) do dotTotal = dotTotal + s[2] end
     local per = db.attack and mainAttack and PerAttack(mainAttack, guid)
     local wanted = per or dotTotal > 0 or CueWanted() or (db.cc and guid and cc[guid])
+        or (db.execute and (mainAttack or #executes > 0))
     local hb = db.enabled and wanted and IsEnemy(unit) and HealthBarFor(unit)
     if not hb then
         if o then HideOverlay(o) end
@@ -847,7 +1156,8 @@ end
 
 local function ForEachPlateUnit(fn)
     for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
-        local unit = plate.namePlateUnitToken or (plate.UnitFrame and plate.UnitFrame.unit)
+        local uf = plate.UnitFrame or rawget(plate, "unitFrame")
+        local unit = plate.namePlateUnitToken or (uf and (uf.unit or uf.namePlateUnitToken))
         if unit then fn(unit) end
     end
 end
@@ -935,10 +1245,10 @@ end
 
 -- your pet finished a cast (Seduction), aimed at its target
 local function OnPetSpellSucceeded(spellID)
-    if not (spellID and canaccess(spellID)) then return end
+    if not (canaccess(spellID) and spellID) then return end
     local guid = ReadableGUID("pettarget")
     local name = C_Spell.GetSpellName(spellID)
-    if not (guid and name and canaccess(name)) then return end
+    if not (guid and canaccess(name) and name) then return end
     if OnCCCast(guid, spellID, name, GetTime(), true) then UpdateGUID(guid) end
 end
 
@@ -950,6 +1260,10 @@ local attacksRead = 0
 local function Tick()
     local now = GetTime()
     local redraw
+    if cooldownWake and now >= cooldownWake then
+        cooldownWake = nil
+        for _, o in pairs(byUnit) do UpdateText(o) end
+    end
     if now - attacksRead >= ATTACK_REFRESH and next(byUnit) then
         attacksRead = now
         UpdateAll()
@@ -962,11 +1276,11 @@ local function Tick()
         end
     end
     CheckSubjugate(now)
-    if not next(dots) and not redraw and not next(cc) then return end
+    if not next(dots) and not next(partyDots) and not redraw and not next(cc) then return end
     local shown = {}
     for unit, o in pairs(byUnit) do
         local guid = o.guid
-        if guid and (dots[guid] or cc[guid] or (redraw and redraw[guid])) then
+        if guid and (dots[guid] or partyDots[guid] or cc[guid] or (redraw and redraw[guid])) then
             shown[guid] = true
             UpdateUnit(unit, true)
         end
@@ -980,6 +1294,7 @@ local function Tick()
             if not next(list) then dots[guid] = nil end
         end
     end
+    for guid in pairs(partyDots) do PartyDots(guid, now) end
     for guid, list in pairs(cc) do
         if not shown[guid] then
             for name, c in pairs(list) do
@@ -998,7 +1313,7 @@ end
 -- told from one at the target. false: an enemy that isn't one of those, so not drawn.
 local AIM_UNITS = { "target", "mouseover", "focus" }
 local function AimedAt(targetName)
-    local named = targetName and canaccess(targetName) and targetName ~= ""
+    local named = canaccess(targetName) and targetName and targetName ~= ""
     for _, unit in ipairs(AIM_UNITS) do
         local attackable = UnitCanAttack("player", unit)
         if canaccess(attackable) and attackable then
@@ -1013,14 +1328,15 @@ local function AimedAt(targetName)
 end
 
 -- The mob a cast is aimed at (read when it was sent) and the spell's name, or nil
+---@return string?, string?
 local function CastTarget(castGUID, spellID, consume)
-    if not (spellID and canaccess(spellID)) then return end
-    local okGUID = castGUID and canaccess(castGUID)
+    if not (canaccess(spellID) and spellID) then return end
+    local okGUID = canaccess(castGUID) and castGUID
     local guid = okGUID and sentTarget[castGUID]
     if consume and okGUID then sentTarget[castGUID] = nil end
     if guid == false then return end
     local name = C_Spell.GetSpellName(spellID)
-    if not (name and canaccess(name)) then return end
+    if not (canaccess(name) and name) then return end
     if not guid then
         local attackable = UnitCanAttack("player", "target")
         if canaccess(attackable) and attackable then guid = ReadableGUID("target") end
@@ -1043,7 +1359,7 @@ end
 
 -- the cast was cancelled: its hit is not coming
 local function OnCastFailed(castGUID)
-    if not (castGUID and canaccess(castGUID)) then return end
+    if not (canaccess(castGUID) and castGUID) then return end
     sentTarget[castGUID] = nil
     for guid, hit in pairs(pending) do
         if hit.castGUID == castGUID then
@@ -1057,7 +1373,7 @@ end
 local function Channelling(spellID)
     if not UnitChannelInfo then return false end
     local id = select(8, UnitChannelInfo("player"))
-    return id ~= nil and canaccess(id) and id == spellID
+    return canaccess(id) and id == spellID
 end
 
 -- Wrack's "deal their periodic damage 100% faster" as 1.0
@@ -1079,9 +1395,12 @@ local function EndChannel(now)
         for _, d in pairs(list) do
             if c.speeds[d.name] then
                 d.boost = d.boost + math.max(0, now - math.max(c.time, d.start)) * c.rate
+                if d.name ~= c.name then SendDot(d) end
             end
         end
     end
+    local d = list[c.name]
+    if d and DotRemaining(d, now) > 0 then SendDotEnded(c.guid, c.name) end
     list[c.name] = nil
     if not next(list) then dots[c.guid] = nil end
     return c
@@ -1099,7 +1418,7 @@ end
 -- isChannel: the event was CHANNEL_START. Spells that are channelled on some ranks only
 -- (Drain Life) are channels only when the client says so.
 local function OnSpellSucceeded(castGUID, spellID, isChannel)
-    if not (spellID and canaccess(spellID)) then return end
+    if not (canaccess(spellID) and spellID) then return end
     local now = GetTime()
     local last = lastCast
     if last and last.spellID == spellID and now - last.time < 0.5 then
@@ -1134,6 +1453,7 @@ local function OnSpellSucceeded(castGUID, spellID, isChannel)
         end
         changed = true
     elseif CONSUMES[name] and dots[guid] then
+        if dots[guid][CONSUMES[name]] then SendDotEnded(guid, CONSUMES[name]) end
         dots[guid][CONSUMES[name]] = nil
         changed = true
     end
@@ -1194,6 +1514,8 @@ local function AddTooltipLines(tt, unit)
             left <= 0 and KILL_COLOR or nil)
     end
     local pet = PetOn(guid) and " + pet" or ""
+    local finisher = left > 0 and db.execute and Finisher(unit, guid, hp, left)
+    if finisher then Line(tt, "One hit kills", finisher.name, KILL_COLOR) end
     if left > 0 then
         for _, a in ipairs(list) do
             Line(tt, a.name .. pet .. " to kill", ("x%d"):format(math.ceil(left / PerAttack(a,
@@ -1206,9 +1528,17 @@ local function AddTooltipLines(tt, unit)
     end
     for _, s in ipairs(segs) do
         local def = DOTS[s[1]]
-        local name = s[1] == "cast" and "Your cast" or s[1] == "other" and "Other DoTs" or s[1]
-        local color = s[1] == "cast" and CAST_COLOR or def and def.color or OTHER_COLOR
-        Line(tt, "  " .. name, Round(s[2]), nil, color)
+        if s[1] == "party" then
+            for _, d in pairs(partyDots[guid] or {}) do
+                Line(tt, "  " .. d.sender .. ": " .. d.name, Round(d.left or 0), nil,
+                    PARTY_COLOR)
+            end
+        else
+            local name = s[1] == "cast" and "Your cast" or s[1] == "other" and "Other DoTs"
+                or s[1]
+            local color = s[1] == "cast" and CAST_COLOR or def and def.color or OTHER_COLOR
+            Line(tt, "  " .. name, Round(s[2]), nil, color)
+        end
     end
     for _, a in ipairs(list) do
         Line(tt, "  " .. a.name, ("%d every %.1f sec"):format(Round(a.hit), a.seconds))
@@ -1223,7 +1553,7 @@ function ns.RefreshTooltip()
     local tt = GameTooltip
     if not (tt and tt:IsShown() and tt.meioPlatesUnit) then return end
     local _, unit = tt:GetUnit()
-    if unit and canaccess(unit) and UnitExists(unit) then tt:SetUnit(unit) end
+    if canaccess(unit) and unit and UnitExists(unit) then tt:SetUnit(unit) end
 end
 
 local function SetUpTooltip()
@@ -1231,7 +1561,7 @@ local function SetUpTooltip()
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tt)
         if tt ~= GameTooltip then return end
         local _, unit = tt:GetUnit()
-        if unit and canaccess(unit) then AddTooltipLines(tt, unit) end
+        if canaccess(unit) and unit then AddTooltipLines(tt, unit) end
     end)
     GameTooltip:HookScript("OnTooltipCleared", function(tt)
         tt.meioPlatesUnit, tt.meioShiftHint = nil, nil
@@ -1266,7 +1596,7 @@ end
 ---------------------------------------------------------------------------
 local f = CreateFrame("Frame")
 f:RegisterEvent("ADDON_LOADED")
-f:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
+f:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, ...)
     if event == "ADDON_LOADED" then
         if arg1 ~= ADDON then return end
         f:UnregisterEvent("ADDON_LOADED")
@@ -1284,6 +1614,7 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             "PLAYER_ENTERING_WORLD", "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED",
             "UNIT_HEALTH", "UNIT_MAXHEALTH", "UNIT_FACTION", "PLAYER_EQUIPMENT_CHANGED",
             "BAG_UPDATE_DELAYED", "UPDATE_SHAPESHIFT_FORM", "MODIFIER_STATE_CHANGED",
+            "SPELL_UPDATE_COOLDOWN", "SPELL_UPDATE_USABLE",
         }) do
             f:RegisterEvent(e)
         end
@@ -1299,12 +1630,25 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
             f:RegisterUnitEvent(e, "player", "pet")
         end
         f:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "pet")
+        if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+            C_ChatInfo.RegisterAddonMessagePrefix(PARTY_PREFIX)
+            f:RegisterEvent("CHAT_MSG_ADDON")
+            f:RegisterEvent("GROUP_ROSTER_UPDATE")
+        end
         C_Timer.NewTicker(0.25, Tick)
         SetUpDoesItDie()
         SetUpTooltip()
+    elseif event == "CHAT_MSG_ADDON" then
+        -- prefix, text, channel, sender
+        if arg1 == PARTY_PREFIX then
+            local changed, guid = OnPartyMessage(arg2, (...))
+            if changed then UpdateGUID(guid) end
+        end
+    elseif event == "GROUP_ROSTER_UPDATE" then
+        DropLeavers()
     elseif event == "UNIT_SPELLCAST_SENT" then
         -- arg3 = castGUID; the mob is read now, before a cast time lets it change
-        if arg3 and canaccess(arg3) then sentTarget[arg3] = AimedAt(arg2) end
+        if canaccess(arg3) and arg3 then sentTarget[arg3] = AimedAt(arg2) end
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" and arg1 == "pet" then
         OnPetSpellSucceeded(arg3)
     elseif event == "UNIT_PET" then
@@ -1324,8 +1668,14 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         or event == "UNIT_SPELLCAST_INTERRUPTED" then
         OnCastFailed(arg2)
     elseif event == "NAME_PLATE_UNIT_ADDED" then
-        -- let the nameplate addon finish setting up its plate first
-        C_Timer.After(0, function() if UnitExists(arg1) then UpdateUnit(arg1) end end)
+        -- let the nameplate addon finish setting up its plate first; Plater and Platynator
+        -- can still be restyling it a moment later, so look again then
+        local function Again() if UnitExists(arg1) then UpdateUnit(arg1) end end
+        C_Timer.After(0, Again)
+        if next(replacement) then C_Timer.After(0.3, Again) end
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        DetectReplacements()
+        UpdateAll()
     elseif event == "NAME_PLATE_UNIT_REMOVED" then
         local o = byUnit[arg1]
         if o then HideOverlay(o) end
@@ -1334,12 +1684,14 @@ f:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
         if o then
             local dead = UnitIsDead(arg1)
             if canaccess(dead) and dead then
-                if o.guid then dots[o.guid], cc[o.guid] = nil, nil end
+                if o.guid then dots[o.guid], cc[o.guid], partyDots[o.guid] = nil, nil, nil end
                 HideOverlay(o)
             else
                 UpdateText(o)
             end
         end
+    elseif event == "SPELL_UPDATE_COOLDOWN" or event == "SPELL_UPDATE_USABLE" then
+        for _, o in pairs(byUnit) do UpdateText(o) end
     elseif event == "UNIT_MAXHEALTH" or event == "UNIT_FACTION" then
         if byUnit[arg1] or (arg1 and arg1:find("^nameplate")) then UpdateUnit(arg1) end
     else
@@ -1392,7 +1744,12 @@ MeioPlates = {
         if hit and hit.expires > now then
             hits[#hits + 1] = { math.max(now, hit.expires - CAST_FLIGHT), hit.amount }
         end
-        for _, d in pairs(dots[guid] or {}) do
+        local all = {}
+        for _, d in pairs(dots[guid] or {}) do all[#all + 1] = d end
+        if ShowPartyDots() then
+            for _, d in pairs(partyDots[guid] or {}) do all[#all + 1] = d end
+        end
+        for _, d in ipairs(all) do
             local e = Elapsed(d, now)
             for k = math.max(0, math.floor(e / d.interval + 0.001)) + 1, d.ticks do
                 local w = d.weights and d.weights[k] or 1
@@ -1428,9 +1785,18 @@ ns.TOGGLES = {
           .. "tick by tick." },
     { key = "cast", label = "Cast band", say = "yellow cast band",
       tip = "Yellow band: the hit of the spell you are casting, until it lands." },
+    { key = "party", label = "Party DoTs", say = "party members' DoTs",
+      tip = "Shares your DoTs with party members who run MeioNameplates, and shows theirs "
+          .. "as one more band in dusty pink after yours, counted in \"kill\" and the "
+          .. "skull. Shift on the mob's tooltip names each. Not drawn while DoesItDie is "
+          .. "loaded, which shares its own." },
     { key = "text", label = "Kill / xN text", say = "\"kill\" / \"xN\" text",
       tip = "Beside the plate: \"kill\" when your DoTs finish the mob, else \"xN\" main "
           .. "attacks still needed." },
+    { key = "execute", label = "Finish-it skull", say = "skull when one hit kills",
+      tip = "A skull beside the plate, in place of \"x1\", when one more hit finishes "
+          .. "the mob: your main attack, another of your attacks or a finishing spell "
+          .. "(Shadowburn, Execute or Hammer of Wrath where it can be used)." },
     { key = "tooltip", label = "Tooltip lines", say = "lines on the mob's tooltip",
       tip = "On an enemy's tooltip: the damage coming and how many of each of your attacks "
           .. "it still takes. Shift: each DoT, hit sizes and your pet." },
@@ -1443,6 +1809,26 @@ ns.TOGGLES = {
     -- tip: set for the player's class by ns.SetCCTip
     { key = "cc", label = "CC timers", classes = ns.CC_CLASSES,
       say = "crowd control timers" },
+    { key = "target", label = "Target marker", say = "marker on the target frame",
+      tip = "On the target frame's health bar: the damage still coming from you as red "
+          .. "stripes in a dashed gold outline, and a red X on the portrait when it will "
+          .. "kill. Off while DoesItDie is loaded, which draws the same." },
+    { key = "plater", label = "Plater, Platynator",
+      say = "bands on Plater's and Platynator's plates (beta)",
+      tip = "Draw the bands on Plater's or Platynator's health bars when one of them "
+          .. "is loaded (beta). Off: those plates are left alone." },
+    { key = "own", label = "Own plates (beta)", say = "own enemy nameplates (beta)",
+      tip = "Enemy plates drawn by MeioNameplates: health bar in class, reaction or threat "
+          .. "colours (tank or damage set, picked from your stance, form or role), name, "
+          .. "level and a white outline on your target, with the bands on top. Friendly "
+          .. "plates stay Blizzard's. Stays off while Threat Plates, Plater, Platynator or "
+          .. "KuiNameplates is loaded." },
+    { key = "ownScale", cmd = "sizes", label = "Sizes and fading",
+      say = "own plates: target, elite and threat sizes",
+      tip = "Own plates only: your target, elites and bosses a little bigger, and plates "
+          .. "sized by threat where threat colours show (damage: bigger once it attacks you; "
+          .. "tank: bigger when you are losing it). All plates faded while you have no "
+          .. "target." },
 }
 
 -- after BuildSpellTables, which knows the class
@@ -1486,6 +1872,17 @@ ns.COUNTS = {
 local function CountLabel(kind)
     for _, c in ipairs(ns.COUNTS) do if c[1] == kind then return c[2] end end
 end
+-- own plates: where threat colours show, and the colour set (/meioplates threat|role)
+ns.THREATS = {
+    { "instance", "In dungeons and raids" }, { "always", "Everywhere" }, { "off", "Never" },
+}
+ns.ROLES = {
+    { "auto", "Auto" }, { "tank", "Tank" },
+    { "damage", "Damage or healing" },
+}
+local function ChoiceLabel(list, key)
+    for _, c in ipairs(list) do if c[1] == key then return c[2] end end
+end
 
 local function AttackText(a)
     return ("%s %d every %.1f sec"):format(a.name, Round(a.hit), a.seconds)
@@ -1504,6 +1901,10 @@ local function PrintHelp()
     end
     print(("  %s - what the attack band and xN count in (now %s)"):format(
         Cmd("/meioplates count auto||wand||shot||melee||spell"), db.count))
+    print(("  %s - own plates: where threat colours show (now %s)"):format(
+        Cmd("/meioplates threat instance||always||off"), db.ownThreat))
+    print(("  %s - own plates: tank or damage threat colours (now %s)"):format(
+        Cmd("/meioplates role auto||tank||damage"), db.ownRole))
     if isWarlock and ns.UsesMeioShards() then
         print(("  %s - unused: MeioShards's cap applies (%s)"):format(
             Cmd("/meioplates shards N"), Cmd("/shards cap")))
@@ -1514,12 +1915,14 @@ local function PrintHelp()
     print("  " .. Cmd("/meioplates clear")
         .. " - forget the DoTs and crowd control timers tracked so far")
     print("  " .. Cmd("/meioplates reset") .. " - all settings back to defaults")
+    print("  " .. Cmd("/meioplates probe") .. " - log what this client lets plates read "
+        .. "(now and 2 sec into the next fight), saved for the author")
     if attacks.wand then
         -- a plain /cast Shoot toggles: pressed while the wand fires, it stops shooting
         print("  |cff999999Tip: in wand macros write /cast !Shoot (also in castsequence), so "
             .. "a press never turns the wand off|r")
     end
-    print("  Settings: Esc > Options > AddOns > MeioPlates ("
+    print("  Settings: Esc > Options > AddOns > MeioNameplates ("
         .. Cmd("/meioplates settings") .. ")")
 end
 
@@ -1551,13 +1954,40 @@ local function PrintStatus()
         print("  DoT sizes: DoesItDie's, learned from real ticks. Its nameplate marker was "
             .. "hidden once, since the bands show the same (/did brings it back)")
     end
+    local used, idle = {}, {}
+    for _, name in ipairs({ "Plater", "Platynator" }) do
+        if replacement[name] then
+            used[#used + 1] = name
+        elseif Loaded(name) then
+            idle[#idle + 1] = name
+        end
+    end
+    if #used > 0 then
+        print("  Plates: drawn on " .. table.concat(used, " and ") .. "'s health bars")
+    end
+    if #idle > 0 then
+        print("  Plates: " .. table.concat(idle, " and ") .. " loaded, left alone ("
+            .. Cmd("/meioplates plater on") .. " to draw on them, beta)")
+    end
+    local ownNote = ns.OwnStatus and ns.OwnStatus()
+    if ownNote then print("  Plates: " .. ownNote) end
     if type(MeioDPS) == "table" and type(MeioDPS.API) == "table" then
         print("  Hit sizes: from MeioDPS (spells: what the damage meter measured)")
     end
     print("  " .. Cmd("/meioplates help") .. " for commands")
 end
 
-local function Refresh() UpdateAll() end
+-- after a setting changed; the 0.25 s ticker runs UpdateAll alone, so own plates repaint on
+-- their events only
+local function Refresh()
+    DetectReplacements()
+    if ns.OwnRefresh then
+        ns.OwnRefresh()
+        ns.OwnWarn()
+    end
+    UpdateAll()
+    if ns.TargetRefresh then ns.TargetRefresh() end
+end
 ns.Refresh = Refresh
 
 SLASH_MEIOPLATES1 = "/meioplates"
@@ -1588,12 +2018,22 @@ SlashCmdList.MEIOPLATES = function(msg)
     elseif word == "count" and CountLabel(arg) then
         db.count = arg
         Say("counting in " .. CountLabel(arg):lower())
+    elseif word == "threat" and ChoiceLabel(ns.THREATS, arg) then
+        db.ownThreat = arg
+        Say("own plates: threat colours " .. ChoiceLabel(ns.THREATS, arg):lower())
+    elseif word == "role" and ChoiceLabel(ns.ROLES, arg) then
+        db.ownRole = arg
+        Say("own plates: threat colours for " .. ChoiceLabel(ns.ROLES, arg):lower())
     elseif msg == "clear" then
         wipe(dots)
+        wipe(partyDots)
         wipe(pending)
         wipe(cc)
         subjugate = nil
         Say("forgot the DoTs and crowd control timers tracked so far")
+    elseif word == "probe" then
+        ns.Probe(arg)
+        return
     elseif msg == "reset" then
         for k, v in pairs(DEFAULTS) do db[k] = v end
         Say("settings back to defaults")
@@ -1614,5 +2054,5 @@ SlashCmdList.MEIOPLATES = function(msg)
         end
         Say(toggle.say .. " " .. OnOff(db[toggle.key]))
     end
-    UpdateAll()
+    Refresh()
 end
