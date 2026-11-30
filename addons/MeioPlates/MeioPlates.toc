@@ -4,7 +4,7 @@
 ## Category: Meio
 ## IconTexture: Interface\Icons\Ability_DualWield
 ## AddonCompartmentFunc: MeioPlates_OnAddonCompartmentClick
-## Version: 1.1.0
+## Version: 1.2.0
 ## Author: MeioNeiz
 ## X-Website: https://github.com/MeioNeiz/MeioPlates
 ## X-License: MIT
@@ -15,6 +15,8 @@
 ## OptionalDeps: TidyPlates_ThreatPlates, Plater, Platynator, DoesItDie, MeioShards, MeioDPS
 
 Spells.lua
+Base.lua
+FromBase.lua
 MeioPlates.lua
 OwnParts.lua
 Own.lua

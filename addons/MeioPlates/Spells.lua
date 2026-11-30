@@ -118,7 +118,8 @@ ns.CC = {
     { name = "Howl of Terror", ranks = { [5484] = 10, [17928] = 15 } },
     { name = "Seduction", pet = true, single = true, ranks = { [6358] = 15 } },
     { name = "Polymorph", single = true,
-      ranks = { [118] = 20, [12824] = 30, [12825] = 40, [12826] = 50 } },
+      ranks = { [118] = 20, [12824] = 30, [12825] = 40, [12826] = 50, [28271] = 50,
+        [28272] = 50 } },
 }
 ns.CC_CLASSES = { WARLOCK = true, MAGE = true }
 
@@ -133,4 +134,26 @@ ns.EXECUTES = {
     WARRIOR = { { name = "Execute", below = 0.2 } },
     PALADIN = { { name = "Hammer of Wrath", below = 0.2 } },
     HUNTER = { { name = "Kill Shot", below = 0.2 } },
+}
+
+-- Every name above is English and stays the internal key (party messages carry it); the
+-- game shows and reports spells in the client's language, so each name's spell ID (any
+-- rank) gives its local name (MeioPlates.lua LocalName)
+ns.IDS = {
+    ["Drain Life"] = 689, ["Drain Soul"] = 1120, Wrack = 1316697, Immolate = 348,
+    Conflagrate = 17962, Corruption = 172, ["Bane of Agony"] = 980, ["Siphon Life"] = 18265,
+    ["Bane of Doom"] = 603, ["Mind Flay"] = 15407, Starshards = 10797,
+    ["Shadow Word: Pain"] = 589, ["Devouring Plague"] = 2944, ["Holy Fire"] = 14914,
+    Moonfire = 8921, ["Insect Swarm"] = 5570, ["Entangling Roots"] = 339, Rake = 1822,
+    ["Serpent Sting"] = 1978, ["Black Arrow"] = 3674, Fireball = 133, Pyroblast = 11366,
+    ["Frostfire Bolt"] = 401502, ["Flame Shock"] = 8050, Rend = 772,
+    Shoot = 5019, ["Auto Shot"] = 75, Hellfire = 1949, ["Rain of Fire"] = 5740,
+    Flamestrike = 2120, Blizzard = 10, ["Arcane Explosion"] = 1449, ["Blast Wave"] = 11113,
+    ["Cone of Cold"] = 120, ["Frost Nova"] = 122, ["Holy Nova"] = 15237,
+    Consecration = 20116, ["Holy Wrath"] = 2812, Hurricane = 16914, Volley = 1510,
+    ["Arcane Missiles"] = 5143, ["Explosive Trap"] = 13812, ["Immolation Trap"] = 13795,
+    ["Shadow Bolt"] = 686, Frostbolt = 116, Smite = 585, Wrath = 5176,
+    ["Lightning Bolt"] = 403, Shadowburn = 17877, Execute = 5308, ["Hammer of Wrath"] = 24239,
+    ["Kill Shot"] = 409593, ["Subjugate Demon"] = 1098, Fear = 5782, Banish = 710,
+    ["Death Coil"] = 6789, ["Howl of Terror"] = 5484, Seduction = 6358, Polymorph = 118,
 }

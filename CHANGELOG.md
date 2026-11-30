@@ -1,5 +1,11 @@
 # Meio Nameplates
 
+## 1.2.0
+
+- Works on every client language: DoT bands, the cast band, crowd control timers and the
+  Imp's attacks no longer need English spell names or tooltips. On non-English clients the
+  damage comes from the game's own spell data, matched to the tooltip's numbers
+
 ## 1.1.0
 
 - Now called Meio Nameplates: the AddOns list, Settings and chat say MeioNameplates.

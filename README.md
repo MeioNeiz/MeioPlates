@@ -27,6 +27,8 @@ mob's tooltip with Shift held](docs/hunter.png)
   finish the mob
 - Works on Blizzard's and Threat Plates' nameplates, and uses DoesItDie (hiding its own plate
   marker once; `/did` brings it back) and Meio DPS when installed
+- Every client language: spells are matched by ID, and damage on non-English clients comes
+  from the game's spell data
 
 WoW Forever hides the combat log from addons, so DoTs are estimated from your casts and
 spell tooltips.

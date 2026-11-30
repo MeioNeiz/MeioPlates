@@ -78,9 +78,17 @@ local activeChannel -- { guid, name, time, speeds, rate } of the DoT you are cha
 local lastCast -- { spellID, guid, time, def }: one cast reports SUCCEEDED and CHANNEL_START
 local cc = {} -- mob GUID -> { [cc name] = { expires, icon, start, pet } }, kept off-plate
 local CCS = {} -- spell name -> crowd control definition (Spells.lua)
+local NOT_DIRECT = {} -- Spells.lua NOT_DIRECT under English and local names
 local subjugate -- { expires, start, oldPet, petGUID, warned } while a demon is enslaved
 local shardCount, bagRoom = 0, false -- soul shards in bags, any free bag slot
 local isWarlock, playerClass
+
+-- the client's name for a Spells.lua name, which is English
+local function LocalName(name)
+    local id = ns.IDS[name]
+    local localName = id and C_Spell.GetSpellName(id)
+    return canaccess(localName) and localName or name
+end
 
 local function BuildSpellTables()
     local _, class = UnitClass("player")
@@ -88,9 +96,13 @@ local function BuildSpellTables()
     isWarlock = class == "WARLOCK"
     local function add(def, mine)
         if mine then classDots[#classDots + 1] = def end
-        DOTS[def.name] = def
-        for _, alias in ipairs(def.aliases or {}) do DOTS[alias] = def end
-        if def.consumedBy then CONSUMES[def.consumedBy] = def.name end
+        DOTS[def.name], DOTS[LocalName(def.name)] = def, def
+        for _, alias in ipairs(def.aliases or {}) do
+            DOTS[alias], DOTS[LocalName(alias)] = def, def
+        end
+        if def.consumedBy then
+            CONSUMES[def.consumedBy], CONSUMES[LocalName(def.consumedBy)] = def.name, def.name
+        end
     end
     for _, def in ipairs(ns.DOTS[class] or {}) do add(def, true) end
     for other, list in pairs(ns.DOTS) do
@@ -105,8 +117,9 @@ local function BuildSpellTables()
         if other ~= class then for _, def in ipairs(list) do ORDER[#ORDER + 1] = def end end
     end
     if ns.CC_CLASSES[class] then
-        for _, def in ipairs(ns.CC) do CCS[def.name] = def end
+        for _, def in ipairs(ns.CC) do CCS[def.name], CCS[LocalName(def.name)] = def, def end
     end
+    for name in pairs(ns.NOT_DIRECT) do NOT_DIRECT[name], NOT_DIRECT[LocalName(name)] = true, true end
 end
 
 local function Number(v)
@@ -140,9 +153,33 @@ end
 -- tooltips include spell power, which gear and buffs change: re-read them now and then
 local CACHE_SECONDS = 10
 
+-- Descriptions are read in English; other clients work from the client's spell data
+local ENGLISH = (GetLocale and GetLocale() or "enUS"):sub(1, 2) == "en"
+
+-- FromBase.lua's numbers for the rank (Base.lua), or nil
+local baseCache = {}
+local function BaseDamage(spellID)
+    local entry = baseCache[spellID]
+    if entry and GetTime() - entry[2] < CACHE_SECONDS then return entry[1] or nil end
+    local data, r = ns.BASE[spellID], false
+    if data then
+        local sp = data.b.s > 1 and GetSpellBonusDamage and Number(GetSpellBonusDamage(data.b.s))
+        local text = C_Spell.GetSpellDescription and C_Spell.GetSpellDescription(spellID)
+        r = ns.FromBase(data, Number(UnitLevel("player")) or 1, sp or 0,
+            canaccess(text) and text or nil) or false
+    end
+    baseCache[spellID] = { r, GetTime() }
+    return r or nil
+end
+
 -- The rank's periodic total and duration from its tooltip
 local periodicCache = {}
 local function PeriodicDamage(spellID)
+    if not ENGLISH then
+        local r = BaseDamage(spellID)
+        if r and r.dot and r.dotTime and r.dotTime > 0 then return r.dot, r.dotTime end
+        return nil
+    end
     local cached = periodicCache[spellID]
     if cached and GetTime() - cached[3] < CACHE_SECONDS then return cached[1], cached[2] end
     local text = Description(spellID)
@@ -185,7 +222,11 @@ end
 -- The rank's direct (non-periodic) damage from its tooltip, or nil
 local directCache = {}
 local function DirectDamage(spellID, name)
-    if ns.NOT_DIRECT[name] then return nil end
+    if NOT_DIRECT[name] then return nil end
+    if not ENGLISH then
+        local r = BaseDamage(spellID)
+        return r and r.direct and r.schoolIndex > 1 and r.direct or nil
+    end
     local entry = directCache[spellID]
     local cached
     if entry and GetTime() - entry[2] < CACHE_SECONDS then cached = entry[1] end
@@ -276,11 +317,16 @@ local function MainSpell()
         if not best or c.n > best.n then best = c end
     end
     if best then return best.id end
-    return KnownSpellID(ns.MAIN_SPELL[playerClass])
+    local main = ns.MAIN_SPELL[playerClass]
+    return main and KnownSpellID(LocalName(main))
 end
 
 -- Execute's tooltip names no school ("causing 125 damage and converting ...")
 local function FinisherDamage(spellID, name)
+    if not ENGLISH then
+        local r = BaseDamage(spellID)
+        return r and r.direct
+    end
     local hit = DirectDamage(spellID, name)
     if hit then return hit end
     local text = Description(spellID)
@@ -334,11 +380,14 @@ local function MeioDPSAuto(kind)
     return hit, speed
 end
 
--- the Imp casts Firebolt rather than meleeing, so its damage isn't in UnitDamage
+-- the Imp casts Firebolt rather than meleeing, so its damage isn't in UnitDamage. Its NPC
+-- ID, as the family name is the client's language.
+local IMP = 416
 local function ReadPetDPS()
     if not UnitExists("pet") then return nil end
-    local family = UnitCreatureFamily and UnitCreatureFamily("pet")
-    if canaccess(family) and family == "Imp" then return nil end
+    local guid = ReadableGUID("pet")
+    local npc = guid and tonumber(select(6, strsplit("-", guid)) or nil)
+    if npc == IMP then return nil end
     local hit, speed = MeleeHit("pet")
     return hit and hit / speed
 end
@@ -375,7 +424,7 @@ local function ReadAttacks()
     end
     wipe(executes)
     for _, def in ipairs(ns.EXECUTES[playerClass] or {}) do
-        local id = KnownSpellID(def.name)
+        local id = KnownSpellID(LocalName(def.name))
         local hit = id and (MeioDPSSpell(id) or FinisherDamage(id, def.name))
         if hit then
             executes[#executes + 1] = { name = def.name, hit = hit, below = def.below,
@@ -1188,7 +1237,7 @@ local function CheckSubjugate(now)
         sub.warned = true
         if db.enabled and db.cc then
             if UIErrorsFrame then
-                UIErrorsFrame:AddMessage(("%s: %d sec left"):format(ns.SUBJUGATE.name,
+                UIErrorsFrame:AddMessage(("%s: %d sec left"):format(LocalName(ns.SUBJUGATE.name),
                     ns.SUBJUGATE.warnAt), 1, 0.5, 0.5)
             end
             if PlaySound and SOUNDKIT then PlaySound(SOUNDKIT.RAID_WARNING) end
@@ -1218,7 +1267,7 @@ end
 
 -- a crowd control spell landed on the mob (guid); true when a plate needs redrawing
 local function OnCCCast(guid, spellID, name, now, fromPet)
-    if name == ns.SUBJUGATE.name and isWarlock and not fromPet then
+    if name == LocalName(ns.SUBJUGATE.name) and isWarlock and not fromPet then
         local pet = ReadableGUID("pet")
         subjugate = { start = now, expires = now + ns.SUBJUGATE.duration, oldPet = pet,
             petGUID = pet == guid and pet or nil }
