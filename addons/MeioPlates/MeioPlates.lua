@@ -1241,6 +1241,7 @@ local function CheckSubjugate(now)
                     ns.SUBJUGATE.warnAt), 1, 0.5, 0.5)
             end
             if PlaySound and SOUNDKIT then PlaySound(SOUNDKIT.RAID_WARNING) end
+            sub.delivered = UIErrorsFrame ~= nil or (PlaySound and SOUNDKIT and true)
         end
     end
 end
@@ -1778,6 +1779,12 @@ local function HealthLeft(unit)
 end
 
 MeioPlates = {
+    -- MeioPets can recover a shorter aura or a cast we missed during a reload.
+    WarnedSubjugate = function(expires)
+        local sub = subjugate
+        return sub and sub.delivered and sub.petGUID == ReadableGUID("pet")
+            and math.abs(sub.expires - expires) <= 1 or false
+    end,
     DamageComing = function(unit) return (Coming(unit)) end,
     HealthLeft = function(unit) return (HealthLeft(unit)) end,
     DrainSoulCue = function(unit)

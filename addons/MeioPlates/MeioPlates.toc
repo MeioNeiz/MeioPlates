@@ -4,7 +4,7 @@
 ## Category: Meio
 ## IconTexture: Interface\Icons\Ability_DualWield
 ## AddonCompartmentFunc: MeioPlates_OnAddonCompartmentClick
-## Version: 1.2.0
+## Version: 1.2.1
 ## Author: MeioNeiz
 ## X-Website: https://github.com/MeioNeiz/MeioPlates
 ## X-License: MIT

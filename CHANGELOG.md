@@ -1,5 +1,10 @@
 # Meio Nameplates
 
+## 1.2.1
+
+- Meio Pets can now check whether the Subjugate Demon warning really showed for your
+  current demon, so it knows when to give its own (needs Meio Pets 1.2.3)
+
 ## 1.2.0
 
 - Works on every client language: DoT bands, the cast band, crowd control timers and the
